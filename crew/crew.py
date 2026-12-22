@@ -133,7 +133,6 @@ class TravelPlannerCrew:
             ai_text,
         )
         markdown_content = self._build_markdown_report(
-            result,
             trip,
             weather,
             map_context,
@@ -234,6 +233,8 @@ class TravelPlannerCrew:
             f"   - Morning (08:00 - 12:30): Specific landmark visits, historical context, entry ticket estimates in {currency}, arrival strategy.\n"
             f"   - Afternoon (12:30 - 17:00): Recommended dining spots with iconic regional dishes, afternoon activities, and scenic spots.\n"
             f"   - Evening (17:00 - 21:30): Sunset viewpoints, evening markets, cultural walks, and dinner suggestions.\n"
+            f"   - Make the stated travel preferences the primary filter for every day's activities; most stops each day must match them. If a preference is unavailable at the destination, say so and offer the closest relevant alternative.\n"
+            f"   - Give each day a distinct primary attraction and schedule. Do not reuse the same attraction sequence, activities, or day description.\n"
             f"2. FAMOUS PLACES TO VISIT BETWEEN THE ROUTE: Highlight famous stopovers and attractions along the highway between {start} and {destination} "
             f"   (En route stops: {en_route_str}). Explain what makes each place famous and why travelers should make a quick stop.\n"
             f"3. ACCURATE ROUTE & DRIVING DIRECTIONS: Provide accurate directions, route distance, travel duration, highway name (e.g. NH 275 / Bangalore-Mysore Expressway), "
@@ -256,9 +257,94 @@ class TravelPlannerCrew:
             f"Clearly label any unverified information as not confirmed."
         )
 
-    def _build_day_plans(self, destination: str, days: int, location_data: dict[str, Any]) -> list[dict[str, str]]:
+    def _build_day_plans(
+        self,
+        destination: str,
+        days: int,
+        location_data: dict[str, Any],
+        preferences: str = "balanced",
+    ) -> list[dict[str, str]]:
         dest_norm = destination.lower()
         plans: list[dict[str, str]] = []
+
+        preference_text = preferences.lower()
+        attractions = location_data.get("nearby_attractions") or location_data.get("local_highlights", [])
+        preference_options = [
+            ("beach", ("beach", "coast", "coastal", "shore", "seaside", "ocean"), ("beach", "coast", "shore", "sea")),
+            ("nature", ("nature", "wildlife", "outdoor", "waterfall", "hiking", "mountain", "forest", "garden", "lake"), ("waterfall", "garden", "park", "lake", "river", "hill", "mountain", "forest", "wildlife", "sanctuary", "valley", "nature", "island", "cave")),
+            ("heritage", ("heritage", "history", "historical", "culture", "architecture", "museum", "temple"), ("palace", "fort", "temple", "museum", "cathedral", "church", "heritage", "historic", "monument", "quarter", "gallery")),
+            ("adventure", ("adventure", "trekking", "hiking", "water sports", "cycling", "safari"), ("hill", "mountain", "waterfall", "valley", "cave", "safari", "trail", "peak")),
+            ("food", ("food", "culinary", "dining", "cuisine", "street food", "restaurants"), ()),
+        ]
+        selected_focus: tuple[str, list[str]] | None = None
+        matched_options = sorted(
+            (
+                min(preference_text.find(signal) for signal in signals if signal in preference_text),
+                category,
+                place_terms,
+            )
+            for category, signals, place_terms in preference_options
+            if any(signal in preference_text for signal in signals)
+        )
+        for _, category, place_terms in matched_options:
+            if category == "food":
+                focus_places = location_data.get("famous_foods", [])
+            else:
+                focus_places = [
+                    place for place in attractions
+                    if any(term in place.lower() for term in place_terms)
+                ]
+            if focus_places:
+                selected_focus = (category, focus_places)
+                break
+
+        if selected_focus:
+            category, focus_places = selected_focus
+            daily_themes = {
+                "beach": [
+                    ("Coastal morning", "Start with a quiet shoreline walk at {place}; check local access and sea conditions before entering the water.", "Spend the afternoon at {place}, with a relaxed coastal lunch and only locally available, permitted water activities.", "Return to {place} for a sunset walk, then choose a nearby dinner spot."),
+                    ("Beach and local life", "Explore {place} in the cooler morning hours and take time to learn about the local coast.", "Keep the afternoon flexible for beach time, shade breaks, and a meal featuring regional coastal food.", "Enjoy the changing light along {place} before dinner in the surrounding area."),
+                    ("Seaside nature", "Visit {place} early for photography and a low-impact walk along the shore.", "Take an unhurried beach break at {place}; follow local guidance on swimming and protected areas.", "Watch the sunset from the coast and sample a local evening meal nearby."),
+                    ("Slow coastal day", "Begin with a relaxed walk at {place} and identify public access points and facilities.", "Spend the warmest hours resting in shaded areas near {place}, with lunch close by.", "Finish with a final shoreline stroll at {place} and a casual local dinner."),
+                ],
+                "nature": [
+                    ("Nature trails", "Visit {place} early for cooler conditions and a focused walk through the landscape.", "Explore a different section of {place} at a relaxed pace, with a nearby lunch break.", "Set aside evening time for a quiet viewpoint or nature walk near {place}."),
+                    ("Wildlife and scenery", "Start at {place} when wildlife and trails are typically less busy; follow posted visitor guidance.", "Spend the afternoon observing the scenery at {place} and taking breaks at designated areas.", "End the day with a gentle walk near {place} and dinner in the local area."),
+                    ("Water and landscapes", "Explore the natural features around {place} in the morning and check access conditions on arrival.", "Enjoy a slower afternoon at {place}, allowing time for photography and a local lunch.", "Choose a nearby open viewpoint for the evening, then have dinner locally."),
+                    ("Outdoor discovery", "Take a guided or self-guided morning visit to {place}, depending on local availability.", "Continue outdoors at {place} while avoiding restricted or sensitive areas; pause for lunch nearby.", "Wind down with a short scenic walk near {place} before dinner."),
+                ],
+                "heritage": [
+                    ("Historic landmarks", "Visit {place} in the morning and check opening hours and entry rules before setting out.", "Explore the surrounding historic district and stop for a regional lunch nearby.", "Take an evening heritage walk near {place}, respecting active places of worship and local customs."),
+                    ("Architecture and stories", "Spend the morning observing the architecture and history of {place}; consider a local guide if available.", "Visit nearby cultural sites connected to {place} and take a break for lunch.", "Return to the historic area for an unhurried walk and local dinner."),
+                    ("Culture at a slower pace", "Explore {place} early, allowing time for its galleries, grounds, or public areas that are open to visitors.", "Discover nearby craft or cultural venues and sample a regional meal.", "Close the day with a walk through the surrounding heritage streets near {place}."),
+                    ("Local heritage", "Begin at {place} and focus on one or two details rather than rushing through the visit.", "Continue with a nearby cultural stop and a relaxed lunch in the area.", "Spend the evening revisiting the historic quarter around {place} and dining locally."),
+                ],
+                "adventure": [
+                    ("Active start", "Begin an outdoor visit to {place} early, checking current access and safety conditions first.", "Continue with a locally offered activity near {place}, then take a recovery break and lunch.", "Choose an easy scenic walk near {place} before dinner."),
+                    ("Trail and viewpoint", "Explore the accessible trails or viewpoints at {place}; use a guide where local rules require one.", "Keep the afternoon for an activity available in the area and a relaxed meal.", "Enjoy a low-effort sunset stop near {place} and rest for the next day."),
+                    ("Outdoor challenge", "Plan a morning outing around {place} suited to the group's ability and current conditions.", "Take a second, shorter outdoor stop nearby and allow time for lunch and rest.", "Finish with a gentle walk near {place} and dinner close to your stay."),
+                    ("Scenic activity day", "Visit {place} early and confirm local transport, permits, and weather before starting.", "Spend the afternoon on a locally available outdoor activity, with breaks built into the schedule.", "Wind down at a nearby viewpoint and have a relaxed dinner."),
+                ],
+                "food": [
+                    ("Regional flavors", "Start with a breakfast or snack featuring {place} and ask local vendors about its regional origins.", "Plan a relaxed tasting of {place} and other local specialties, with a nearby market or food district visit.", "Choose a well-reviewed local restaurant for dinner and try a different regional dish."),
+                    ("Market and cooking traditions", "Explore a local market in the morning and look for ingredients used in {place}.", "Enjoy a regional lunch featuring {place}, then leave time for cafés or street-food stalls with good turnover.", "Take an evening food walk and sample a dish different from lunch."),
+                    ("Local food trail", "Begin with a light local breakfast and learn where {place} is prepared traditionally.", "Visit a different neighborhood for lunch and compare local specialties, keeping dietary needs in mind.", "End with a relaxed dinner and a regional dessert or drink."),
+                    ("Taste and neighborhood", "Use the morning to find a reputable local spot serving {place}.", "Pair a food stop with a walk through a nearby market or cultural district, then pause for lunch.", "Try a different local specialty for dinner rather than repeating the day's main dish."),
+                ],
+            }
+            themes = daily_themes[category]
+            for day_idx in range(days):
+                day_number = day_idx + 1
+                title, morning, afternoon, evening = themes[day_idx % len(themes)]
+                place = focus_places[day_idx % len(focus_places)]
+                plans.append({
+                    "title": f"{title}: {place}",
+                    "morning": f"Day {day_number}: {morning.format(place=place)}",
+                    "afternoon": f"Day {day_number}: {afternoon.format(place=place)}",
+                    "evening": f"Day {day_number}: {evening.format(place=place)}",
+                    "summary": f"Day {day_number}: {title} centered on {place}.",
+                })
+            return plans
 
         if "goa" in dest_norm:
             goa_templates = [
@@ -463,7 +549,7 @@ class TravelPlannerCrew:
             "Historic Corridor Landmark",
         ]
 
-        day_plans = self._build_day_plans(destination, days, location_data)
+        day_plans = self._build_day_plans(destination, days, location_data, trip.get("preferences", "balanced"))
         day_sections = [plan["summary"] for plan in day_plans]
         total_group_budget = budget_breakdown.get("group_budget", trip["budget"])
         total_per_traveler = budget_breakdown.get("budget_per_traveler", total_group_budget / max(travelers, 1))
@@ -520,7 +606,6 @@ class TravelPlannerCrew:
 
     def _build_markdown_report(
         self,
-        result: str,
         trip_inputs: dict[str, Any],
         weather: dict[str, Any],
         map_context: dict[str, Any],
@@ -554,7 +639,7 @@ class TravelPlannerCrew:
         en_route_places = route_context.get("en_route_places") or []
 
         # Build Day-wise detailed itinerary
-        day_plans = self._build_day_plans(destination, days, location_data)
+        day_plans = self._build_day_plans(destination, days, location_data, preferences)
         day_blocks = []
         for idx, plan in enumerate(day_plans, start=1):
             day_blocks.append(
@@ -657,6 +742,4 @@ A comprehensive {style.lower()} travel plan for **{destination}** for **{days} d
 - Wear comfortable footwear suitable for walking through palace corridors and heritage monuments.
 - Carry hydration, sun protection, and a light shawl or scarf for temple visits.
 
-## Crew Output Summary
-{result}
 """

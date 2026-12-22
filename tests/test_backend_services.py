@@ -13,6 +13,7 @@ from config import ENV_PATH, get_gemini_diagnostic, load_project_env
 from crew.crew import TravelPlannerCrew
 from services.budget_service import BudgetService
 from services.gemini_service import GeminiProviderError, GeminiService
+from services.location_service import LocationService
 from services.maps_service import MapsService
 from services.weather_service import WeatherService
 from utils.helpers import format_currency
@@ -471,6 +472,8 @@ class CrewReportTests(unittest.TestCase):
         self.assertIn("Mysore Palace", result["result"])
         self.assertIn("Chamundi Hills", result["result"])
         self.assertEqual(result["ai_source"], "gemini_live")
+        self.assertNotIn("## Crew Output Summary", result["markdown_content"])
+        self.assertEqual(result["markdown_content"].count("### Day "), 2)
 
     def test_district_geocoding_anathapuram_maps_to_anantapur(self):
         service = MapsService()
@@ -504,6 +507,17 @@ class CrewReportTests(unittest.TestCase):
         self.assertTrue(any("Fontainhas" in summaries[1] or "Old Goa" in summaries[1] for _ in [1]))
         self.assertTrue(any("Dudhsagar" in summaries[2] or "Spice" in summaries[2] for _ in [1]))
         self.assertTrue(any("Chapora" in summaries[3] or "Vagator" in summaries[3] for _ in [1]))
+
+    def test_beach_preference_drives_each_day_plan(self):
+        crew = TravelPlannerCrew()
+        location_data = LocationService().get_location_data("Goa")
+
+        day_plans = crew._build_day_plans("Goa", 3, location_data, "beaches")
+
+        self.assertEqual(len(day_plans), 3)
+        self.assertTrue(all("beach" in plan["title"].lower() for plan in day_plans))
+        self.assertTrue(all("beach" in plan["morning"].lower() for plan in day_plans))
+        self.assertEqual(len({(plan["morning"], plan["afternoon"], plan["evening"]) for plan in day_plans}), 3)
 
     def test_bangalore_to_coorg_route_highlights_and_destination_landmarks(self):
         service = MapsService()
